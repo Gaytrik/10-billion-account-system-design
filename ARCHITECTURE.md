@@ -43,10 +43,11 @@ The availability response is informational. It does not reserve the identifier.
 2. API validates and normalizes the identifiers.
 3. The system reserves the username atomically.
 4. The system reserves the email atomically.
-5. Account information is persisted.
-6. Reservations are marked committed.
-7. Cache entries are invalidated.
-8. API returns a successful response.
+5. Identifiers are added to the Bloom Filters.
+6. Account information is persisted.
+7. Reservations are marked committed.
+8. Cache entries are invalidated.
+9. API returns a successful response.
 
 If a reservation fails, the system releases any reservation already acquired or schedules safe recovery.
 
