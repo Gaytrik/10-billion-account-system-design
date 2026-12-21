@@ -44,7 +44,7 @@ See [DESIGN.md](DESIGN.md) for the detailed architecture, API design, database s
 
 ## 6. Project Status
 
-System design documentation in progress.
+Design proposal. Not implemented or load tested.
 
 ## 7. Author
 
