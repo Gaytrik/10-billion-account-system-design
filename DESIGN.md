@@ -78,3 +78,61 @@ The system should handle application failures, database failures, cache failures
 - Advanced database sharding.
 - Monitoring and alerting.
 - Automated recovery mechanisms.
+- ## 6. Database Schema
+
+The system uses a distributed database to store account information.
+
+Each account contains:
+
+- Account ID
+- Username
+- Email
+- Password Hash
+- Created At
+
+Username and email must be unique.
+
+The database uses unique constraints to prevent duplicate accounts.
+
+## 7. Redis Caching
+
+Redis is used to improve username and email availability lookup performance.
+
+It stores frequently accessed availability information.
+
+If Redis is unavailable, the system checks the authoritative database.
+
+## 8. Bloom Filter
+
+Bloom Filter is a memory-efficient probabilistic data structure.
+
+It helps identify usernames that are definitely not registered.
+
+It can return false positives, so database verification is required when an identifier might exist.
+
+## 9. Concurrent Signup Handling
+
+If two users try to register with the same username simultaneously:
+
+1. Both requests reach the application.
+2. Both requests attempt an atomic username reservation.
+3. Only one request succeeds.
+4. The other request receives a username already taken response.
+
+Database uniqueness constraints provide the final protection.
+
+## 10. Database Sharding
+
+Sharding distributes account records across multiple database servers.
+
+The system uses a distributed identity directory to maintain global username and email uniqueness.
+
+This helps support billions of accounts.
+
+## 11. Failure Handling
+
+- Redis failure: Use the authoritative identity directory.
+- Application crash: Retry using an idempotency key.
+- Database failure: Return a temporary error and retry safely.
+- Duplicate signup: Reject the duplicate reservation.
+- Partial registration: Recover or release incomplete reservations.
