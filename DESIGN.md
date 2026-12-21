@@ -68,166 +68,138 @@ Redis and Bloom Filters are performance optimizations, not sources of final uniq
 
 ## 6. API Design
 
-### Check Username Availability
+```text
+GET  /api/v1/accounts/username/availability?username=gaytri123
+GET  /api/v1/accounts/email/availability?email=user@example.com
+POST /api/v1/accounts/signup      (header: Idempotency-Key: <uuid>)
+```
 
-GET /api/v1/accounts/username/availability?username=gaytri123
+Availability response:
 
-Example response:
+```json
+{ "username": "gaytri123", "available": true }
+```
 
-{
-  "username": "gaytri123",
-  "available": true
-}
+Signup request:
 
-### Check Email Availability
+```json
+{ "username": "gaytri123", "email": "user@example.com", "password": "secure-password" }
+```
 
-GET /api/v1/accounts/email/availability?email=user@example.com
+Responses: 201 Created, 400 Invalid input, 409 Already taken (or key reused with a different body), 429 Too many requests, 503 Temporarily unavailable.
 
-Example response:
-
-{
-  "email": "user@example.com",
-  "available": true
-}
-
-### Register Account
-
-POST /api/v1/accounts/signup
-
-Example request:
-
-{
-  "username": "gaytri123",
-  "email": "user@example.com",
-  "password": "secure-password"
-}
-
-Possible responses:
-
-- 201 Created: Account successfully registered.
-- 409 Conflict: Username or email already exists.
-- 400 Bad Request: Invalid input.
-- 503 Service Unavailable: Reservation service temporarily unavailable.
-
-Availability endpoints provide informational results only. The signup endpoint must always perform authoritative atomic reservations.
+Availability results are informational only. Signup always performs an atomic reservation. Both availability APIs are rate limited to reduce account enumeration.
 
 ## 7. Database Schema
 
-### Accounts Table
+Identifiers are normalized (trimmed and lowercased) before hashing, storage and lookup.
 
 ```sql
+-- Sharded by account_id
 CREATE TABLE accounts (
     account_id UUID PRIMARY KEY,
-    username VARCHAR(100) NOT NULL,
-    email VARCHAR(255) NOT NULL,
-    password_hash VARCHAR(255) NOT NULL,
-    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+    status VARCHAR(10) NOT NULL CHECK (status IN ('ACTIVE', 'ABORTED')),
+    username VARCHAR(100),
+    email VARCHAR(320),
+    password_hash VARCHAR(255),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CHECK (status = 'ABORTED' OR
+           (username IS NOT NULL AND email IS NOT NULL AND password_hash IS NOT NULL))
 );
-```
 
-The account database stores committed account information.
-
-### Identity Registry
-
-The identity registry maintains unique ownership of normalized usernames and email addresses.
-
-Conceptual schema:
-
-```sql
+-- Sharded by hash(identifier_type, normalized_identifier)
 CREATE TABLE identity_registry (
     identifier_type VARCHAR(20) NOT NULL,
     normalized_identifier VARCHAR(320) NOT NULL,
     account_id UUID NOT NULL,
-    status VARCHAR(20) NOT NULL,
-    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    operation_id UUID NOT NULL,
+    status VARCHAR(20) NOT NULL CHECK (status IN ('PENDING', 'COMMITTED')),
+    expires_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (identifier_type, normalized_identifier)
+);
+CREATE INDEX idx_pending ON identity_registry (expires_at) WHERE status = 'PENDING';
+
+-- Sharded by operation_id (the Idempotency-Key)
+CREATE TABLE signup_operations (
+    operation_id UUID PRIMARY KEY,
+    account_id UUID NOT NULL,
+    request_hash VARCHAR(128) NOT NULL,
+    status VARCHAR(20) NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 ```
 
-The primary key guarantees uniqueness within the authoritative partition.
+`request_hash` must be a keyed hash (HMAC), because the request contains a password.
 
-For a distributed deployment, identifier records are partitioned by a stable hash of the normalized identifier.
+## 8. Concurrent Signup Handling
 
-Username and email reservations may belong to different partitions. Therefore, signup requires a recoverable multi-step reservation workflow rather than assuming one local database transaction covers everything.
+1. Create or load the signup operation using the idempotency key. A retry reuses the same `account_id`.
+2. Reserve the username with `INSERT ... ON CONFLICT DO NOTHING`. If no row is inserted and the existing row has another `operation_id`, return 409.
+3. Reserve the email the same way. On conflict, release the username and return 409.
+4. Add both identifiers to the Bloom Filters.
+5. Insert the ACTIVE account row.
+6. Mark both reservations COMMITTED, update the operation, delete cache entries and return 201.
 
-## 8. Global Identity Registry
+If two users request the same username together, the primary key lets only one insert succeed. A release deletes a row only when `operation_id` matches and status is PENDING.
 
-A global identity registry ensures that the same normalized username or email always reaches the same authoritative partition.
-
-Example routing:
-
-```text
-partition = hash(identifier_type + normalized_identifier)
-             % number_of_partitions
-```
-
-A production design should use a stable partition map or consistent hashing strategy so that partition changes do not cause inconsistent routing.
-
-The registry supports:
-
-- Atomic identifier reservation.
-- Unique ownership.
-- Reservation status tracking.
-- Reservation expiry.
-- Recovery of incomplete registrations.
-
-## 9. Redis Caching Strategy
-
-Redis improves availability lookup performance.
-
-Example keys:
+## 9. Sharding Strategy
 
 ```text
-username:gaytri123
-email:user@example.com
+logical_partition = stable_hash(identifier_type, normalized_identifier) % 4096
+physical_shard    = partition_map[logical_partition]
 ```
 
-Possible cached values:
+The number of logical partitions stays fixed. To add servers, whole partitions are moved and the partition map is updated, with writes to a moving partition paused during the switch. One identifier therefore has exactly one authoritative owner at any time.
 
-```text
-TAKEN
-AVAILABLE
-```
+## 10. Redis Caching Strategy
 
-Cache entries use a short TTL.
+- Keys such as `username:gaytri123`, values TAKEN or AVAILABLE, with a short TTL.
+- Cache entries are deleted after a reservation or release.
+- A concurrent read can still write a stale value back; the TTL limits how long it lasts.
+- A stale value can never create a duplicate, because signup does not rely on the cache.
+- If Redis is down, read from the registry and rate limit to protect it.
 
-Important rules:
+## 11. Bloom Filter Design
 
-- Cache results are not authoritative.
-- A stale AVAILABLE result must never allow duplicate registration.
-- Signup always performs an authoritative reservation.
-- Cache invalidation occurs after successful reservation.
-- If Redis fails, the system falls back to the identity registry.
+A Bloom Filter answers either "definitely absent" or "possibly present". "Possibly present" is verified in the registry.
 
-## 10. Bloom Filter Design
+- Identifiers are added at reservation time (step 4). If the update fails, the affected filter is marked unhealthy and bypassed until rebuilt.
+- A standard filter cannot delete entries. Released identifiers only cause extra registry lookups. Periodic rebuilds remove them.
+- A rebuild must also receive new writes before it replaces the old filter.
+- The filter never authorizes a signup or rejects one on its own.
 
-A Bloom Filter is a probabilistic data structure used to reduce unnecessary lookups.
+Memory: m = -(n x ln p) / (ln 2)^2. For n = 10 billion and p = 1%, m is about 96 billion bits, or 12 GB. Separate username and email filters need about 24 GB, excluding replicas. The filters are split into partitions across several nodes.
 
-It supports two outcomes:
+## 12. Failure Recovery
 
-- Definitely absent: The identifier is not in the filter.
-- Possibly present: The identifier may exist and requires authoritative verification.
+A worker scans each registry shard for expired PENDING reservations.
 
-Bloom Filters can produce false positives but should not produce false negatives when correctly maintained.
+1. It tries to insert an ABORTED row for that `account_id` with `ON CONFLICT DO NOTHING`.
+2. It reads the account row.
+3. If the row is ACTIVE, the signup succeeded: mark reservations COMMITTED.
+4. If the row is ABORTED, release the reservations. A delayed signup request can no longer create this account, because the primary key is already used.
 
-The filter is an optimization only. It must never authorize a signup or reject a registration without checking authoritative state.
+The same key cannot restart an aborted signup; the client must send a new one. All recovery steps are safe to repeat.
 
-### Memory Estimation
+## 13. Scalability and Availability
 
-For a standard Bloom Filter:
+- API instances are stateless and scale behind a load balancer.
+- Each database shard has replicas. Uniqueness decisions and pending checks use the primary.
+- Synchronous replication protects committed reservations during failover.
+- If the owning shard is unavailable, signup returns 503. Correctness is preferred over availability.
+- Monitor latency, cache hit ratio, Bloom false positive rate, pending reservations and shard load.
 
-m = -(n × ln(p)) / (ln(2)²)
+## 14. Security
 
-Where:
+Passwords are hashed with Argon2id or bcrypt. All traffic uses TLS. Inputs are validated and signup is rate limited.
 
-- n = number of stored identifiers.
-- p = false positive probability.
-- m = required number of bits.
+## 15. Trade-offs and Limitations
 
-For 10 billion identifiers and a 1% false positive probability:
-
-- Approximately 9.6 bits per identifier.
-- Approximately 96 billion bits.
-- Approximately 12 GB of raw memory for one filter.
-
-Username and email filters together require approximately 24 GB of raw memory, excluding replicas and
+- Multi-step reservation avoids a distributed transaction but needs recovery logic.
+- A username can stay blocked until an abandoned reservation expires.
+- Synchronous replication increases write latency.
+- Bloom Filters save lookups but add rebuild and consistency work.
+- PostgreSQL sharding must be managed by the application or a sharding layer. A distributed SQL database is an alternative.
+- Kafka is not needed for correctness and can be added for events such as welcome emails.
+- This design has not been implemented or load tested.
