@@ -1,32 +1,38 @@
-
-
 # 10 Billion Accounts – System Design
 
 ## 1. Project Overview
 
-This project focuses on designing a highly scalable and reliable system that checks username and email availability during user registration.
+This document proposes a distributed account registration system capable of supporting up to 10 billion accounts.
 
-The system should support up to 10 billion accounts while providing fast responses, preventing duplicate usernames and emails, and maintaining data consistency.
+The system provides fast username and email availability checks while guaranteeing global uniqueness during account registration.
+
+The design focuses on low latency, horizontal scalability, concurrency control, memory efficiency, and fault tolerance.
 
 ## 2. Problem Statement
 
-The system must solve the following challenges:
+The system must:
 
-- Check username and email availability within milliseconds.
-- Prevent two users from registering with the same username or email.
-- Handle billions of user accounts.
+- Support up to 10 billion accounts.
+- Check username and email availability within milliseconds under normal operating conditions.
+- Prevent duplicate usernames and email addresses globally.
+- Handle millions of concurrent availability requests.
+- Support concurrent signup requests safely.
 - Use memory efficiently.
-- Support multiple users registering simultaneously.
-- Protect data against server crashes and failures.
+- Recover from server crashes and network failures.
 
-## 3. Goals
+## 3. Non-Functional Requirements
 
-1. High availability.
-2. Low response latency.
-3. Data consistency.
-4. Horizontal scalability.
-5. Reliable account registration.
-6. Efficient memory utilization.
+| Requirement | Design Approach |
+|---|---|
+| Low latency | Redis cache and Bloom Filters |
+| High availability | Multiple application instances |
+| Scalability | Partitioned identity registry |
+| Consistency | Atomic identifier reservations |
+| Durability | Replicated persistent storage |
+| Reliability | Idempotency and recovery workflows |
+| Security | Input validation and password hashing |
+
+Exact latency and availability targets must be validated through load testing.
 
 ## 4. Proposed Technology Stack
 
@@ -37,102 +43,191 @@ The system must solve the following challenges:
 - Bloom Filter
 - Apache Kafka (optional)
 - Docker
-- Git and GitHub
+- Prometheus and Grafana for monitoring
 
 ## 5. High-Level Architecture
 
-The system will use a distributed architecture.
+The system contains the following components:
 
-Components:
+1. Client application
+2. Load balancer
+3. Spring Boot application instances
+4. Redis cache
+5. Bloom Filter service
+6. Global Identity Registry
+7. Partitioned PostgreSQL databases
+8. Optional Kafka event processing
 
-- Client: Sends registration requests.
-- Spring Boot API: Handles signup and availability requests.
-- Redis: Provides fast lookup and caching.
-- Bloom Filter: Helps identify usernames that are definitely not registered.
-- Distributed Database: Stores permanent account records and enforces uniqueness.
+### Request Flow
 
-## 6. Key Design Requirements
+Client → Load Balancer → Spring Boot API → Cache/Bloom Filter → Identity Registry → Database
 
-The system must ensure that database-level uniqueness constraints are the final authority for preventing duplicate accounts.
+The identity registry is responsible for authoritative username and email reservations.
 
-Redis and Bloom Filters are optimization components and must not replace database consistency guarantees.
+Redis and Bloom Filters are performance optimizations, not sources of final uniqueness decisions.
 
-## 7. Scalability
+## 6. API Design
 
-The architecture should support horizontal scaling through multiple application instances, caching, and database partitioning.
+### Check Username Availability
 
-## 8. Reliability
+GET /api/v1/accounts/username/availability?username=gaytri123
 
-The system should handle application failures, database failures, cache failures, and network interruptions without losing committed account data.
+Example response:
 
-## 9. Security
+{
+  "username": "gaytri123",
+  "available": true
+}
 
-- Validate username and email inputs.
-- Protect registration APIs.
-- Never store passwords in plain text.
-- Use secure authentication and authorization.
+### Check Email Availability
 
-## 10. Future Improvements
+GET /api/v1/accounts/email/availability?email=user@example.com
 
-- Multi-region deployment.
-- Advanced database sharding.
-- Monitoring and alerting.
-- Automated recovery mechanisms.
-- ## 6. Database Schema
+Example response:
 
-The system uses a distributed database to store account information.
+{
+  "email": "user@example.com",
+  "available": true
+}
 
-Each account contains:
+### Register Account
 
-- Account ID
-- Username
-- Email
-- Password Hash
-- Created At
+POST /api/v1/accounts/signup
 
-Username and email must be unique.
+Example request:
 
-The database uses unique constraints to prevent duplicate accounts.
+{
+  "username": "gaytri123",
+  "email": "user@example.com",
+  "password": "secure-password"
+}
 
-## 7. Redis Caching
+Possible responses:
 
-Redis is used to improve username and email availability lookup performance.
+- 201 Created: Account successfully registered.
+- 409 Conflict: Username or email already exists.
+- 400 Bad Request: Invalid input.
+- 503 Service Unavailable: Reservation service temporarily unavailable.
 
-It stores frequently accessed availability information.
+Availability endpoints provide informational results only. The signup endpoint must always perform authoritative atomic reservations.
 
-If Redis is unavailable, the system checks the authoritative database.
+## 7. Database Schema
 
-## 8. Bloom Filter
+### Accounts Table
 
-Bloom Filter is a memory-efficient probabilistic data structure.
+```sql
+CREATE TABLE accounts (
+    account_id UUID PRIMARY KEY,
+    username VARCHAR(100) NOT NULL,
+    email VARCHAR(255) NOT NULL,
+    password_hash VARCHAR(255) NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+```
 
-It helps identify usernames that are definitely not registered.
+The account database stores committed account information.
 
-It can return false positives, so database verification is required when an identifier might exist.
+### Identity Registry
 
-## 9. Concurrent Signup Handling
+The identity registry maintains unique ownership of normalized usernames and email addresses.
 
-If two users try to register with the same username simultaneously:
+Conceptual schema:
 
-1. Both requests reach the application.
-2. Both requests attempt an atomic username reservation.
-3. Only one request succeeds.
-4. The other request receives a username already taken response.
+```sql
+CREATE TABLE identity_registry (
+    identifier_type VARCHAR(20) NOT NULL,
+    normalized_identifier VARCHAR(320) NOT NULL,
+    account_id UUID NOT NULL,
+    status VARCHAR(20) NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (identifier_type, normalized_identifier)
+);
+```
 
-Database uniqueness constraints provide the final protection.
+The primary key guarantees uniqueness within the authoritative partition.
 
-## 10. Database Sharding
+For a distributed deployment, identifier records are partitioned by a stable hash of the normalized identifier.
 
-Sharding distributes account records across multiple database servers.
+Username and email reservations may belong to different partitions. Therefore, signup requires a recoverable multi-step reservation workflow rather than assuming one local database transaction covers everything.
 
-The system uses a distributed identity directory to maintain global username and email uniqueness.
+## 8. Global Identity Registry
 
-This helps support billions of accounts.
+A global identity registry ensures that the same normalized username or email always reaches the same authoritative partition.
 
-## 11. Failure Handling
+Example routing:
 
-- Redis failure: Use the authoritative identity directory.
-- Application crash: Retry using an idempotency key.
-- Database failure: Return a temporary error and retry safely.
-- Duplicate signup: Reject the duplicate reservation.
-- Partial registration: Recover or release incomplete reservations.
+```text
+partition = hash(identifier_type + normalized_identifier)
+             % number_of_partitions
+```
+
+A production design should use a stable partition map or consistent hashing strategy so that partition changes do not cause inconsistent routing.
+
+The registry supports:
+
+- Atomic identifier reservation.
+- Unique ownership.
+- Reservation status tracking.
+- Reservation expiry.
+- Recovery of incomplete registrations.
+
+## 9. Redis Caching Strategy
+
+Redis improves availability lookup performance.
+
+Example keys:
+
+```text
+username:gaytri123
+email:user@example.com
+```
+
+Possible cached values:
+
+```text
+TAKEN
+AVAILABLE
+```
+
+Cache entries use a short TTL.
+
+Important rules:
+
+- Cache results are not authoritative.
+- A stale AVAILABLE result must never allow duplicate registration.
+- Signup always performs an authoritative reservation.
+- Cache invalidation occurs after successful reservation.
+- If Redis fails, the system falls back to the identity registry.
+
+## 10. Bloom Filter Design
+
+A Bloom Filter is a probabilistic data structure used to reduce unnecessary lookups.
+
+It supports two outcomes:
+
+- Definitely absent: The identifier is not in the filter.
+- Possibly present: The identifier may exist and requires authoritative verification.
+
+Bloom Filters can produce false positives but should not produce false negatives when correctly maintained.
+
+The filter is an optimization only. It must never authorize a signup or reject a registration without checking authoritative state.
+
+### Memory Estimation
+
+For a standard Bloom Filter:
+
+m = -(n × ln(p)) / (ln(2)²)
+
+Where:
+
+- n = number of stored identifiers.
+- p = false positive probability.
+- m = required number of bits.
+
+For 10 billion identifiers and a 1% false positive probability:
+
+- Approximately 9.6 bits per identifier.
+- Approximately 96 billion bits.
+- Approximately 12 GB of raw memory for one filter.
+
+Username and email filters together require approximately 24 GB of raw memory, excluding replicas and
