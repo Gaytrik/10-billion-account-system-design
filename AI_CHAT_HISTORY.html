@@ -1,0 +1,215 @@
+\<!DOCTYPE html>
+
+\<html lang="en">
+\<head>
+&#x20;   \<meta charset="UTF-8">
+&#x20;   \<meta name="viewport" content="width=device-width, initial-scale=1.0">
+&#x20;   \<title>AI Chat History - 10 Billion Accounts\</title>
+&#x20;   \<style>
+&#x20;       body {
+&#x20;           font-family: Arial, sans-serif;
+&#x20;           line-height: 1.7;
+&#x20;           max-width: 1000px;
+&#x20;           margin: 30px auto;
+&#x20;           padding: 20px;
+&#x20;           color: #222;
+&#x20;           background: #f5f7fa;
+&#x20;       }
+&#x20;       h1, h2, h3 {
+&#x20;           color: #17365d;
+&#x20;       }
+&#x20;       .message {
+&#x20;           background: white;
+&#x20;           border: 1px solid #ddd;
+&#x20;           border-radius: 8px;
+&#x20;           padding: 16px;
+&#x20;           margin: 15px 0;
+&#x20;       }
+&#x20;       .user {
+&#x20;           border-left: 5px solid #2563eb;
+&#x20;       }
+&#x20;       .ai {
+&#x20;           border-left: 5px solid #16a34a;
+&#x20;       }
+&#x20;       .role {
+&#x20;           font-weight: bold;
+&#x20;           margin-bottom: 8px;
+&#x20;       }
+&#x20;       code {
+&#x20;           background: #eee;
+&#x20;           padding: 2px 5px;
+&#x20;       }
+&#x20;       footer {
+&#x20;           margin-top: 30px;
+&#x20;           color: #666;
+&#x20;           font-size: 13px;
+&#x20;       }
+&#x20;   \</style>
+\</head>
+
+\<body>
+
+\<h1>AI Chat History\</h1>
+\<h2>Project: 10 Billion Accounts - System Design\</h2>
+
+\<p>\<strong>Purpose:\</strong> Record of AI-assisted design discussions,
+technical concepts, and architecture decisions for the assignment.\</p>
+
+\<p>\<strong>Topic:\</strong> Scalable username and email availability checking.\</p>
+
+\<h2>Conversation Record\</h2>
+
+\<div class="message user">
+&#x20;   \<div class="role">User - Initial Prompt\</div>
+&#x20;   Help me design a scalable system that checks username and
+&#x20;   email availability for 10 billion accounts.
+\</div>
+
+\<div class="message ai">
+&#x20;   \<div class="role">AI - Initial Design Guidance\</div>
+&#x20;   The system requires a distributed architecture with an API layer,
+&#x20;   caching, probabilistic membership checks, and an authoritative
+&#x20;   identity registry.
+
+```
+Important requirements include low latency, global uniqueness,
+concurrency handling, scalability, and fault tolerance.
+```
+
+\</div>
+
+\<div class="message user">
+&#x20;   \<div class="role">User - Database Design\</div>
+&#x20;   How can the system prevent duplicate usernames and email addresses
+&#x20;   when multiple users register simultaneously?
+\</div>
+
+\<div class="message ai">
+&#x20;   \<div class="role">AI - Database Design Explanation\</div>
+&#x20;   Database uniqueness constraints or atomic conditional reservations
+&#x20;   must enforce uniqueness.
+
+```
+A distributed identity registry can partition normalized identifiers
+using a stable hash so that the same identifier always reaches the
+same authoritative partition.
+
+Account storage and identity registry may use different partitioning
+strategies.
+```
+
+\</div>
+
+\<div class="message user">
+&#x20;   \<div class="role">User - Redis Caching\</div>
+&#x20;   How can Redis improve availability checking?
+\</div>
+
+\<div class="message ai">
+&#x20;   \<div class="role">AI - Redis Explanation\</div>
+&#x20;   Redis can cache frequently requested availability results and
+&#x20;   reduce database lookups.
+
+```
+Cache entries must use TTL and be invalidated after successful
+reservations.
+
+Redis is not the final authority because cached values can become
+stale. Signup must always perform an authoritative reservation.
+```
+
+\</div>
+
+\<div class="message user">
+&#x20;   \<div class="role">User - Bloom Filter\</div>
+&#x20;   How does a Bloom Filter help with billions of accounts?
+\</div>
+
+\<div class="message ai">
+&#x20;   \<div class="role">AI - Bloom Filter Explanation\</div>
+&#x20;   A Bloom Filter is a memory-efficient probabilistic data structure.
+
+```
+It can identify that an identifier is definitely absent or might
+be present.
+
+It can produce false positives, so possible matches must be verified
+against the identity registry.
+
+It must not replace authoritative uniqueness checks.
+```
+
+\</div>
+
+\<div class="message user">
+&#x20;   \<div class="role">User - Concurrent Signup\</div>
+&#x20;   What happens if two users try to register the same username?
+\</div>
+
+\<div class="message ai">
+&#x20;   \<div class="role">AI - Concurrency Explanation\</div>
+&#x20;   Both requests may initially observe the username as available.
+
+```
+The identity registry must perform an atomic reservation.
+Only one request can successfully reserve the identifier.
+
+The other request receives a conflict response.
+
+Idempotency keys help make retries safe.
+```
+
+\</div>
+
+\<div class="message user">
+&#x20;   \<div class="role">User - Database Sharding\</div>
+&#x20;   How can the system support 10 billion accounts?
+\</div>
+
+\<div class="message ai">
+&#x20;   \<div class="role">AI - Sharding Explanation\</div>
+&#x20;   Account records can be distributed across database shards using
+&#x20;   a stable account identifier.
+
+```
+Username and email uniqueness require a separate identity
+partitioning strategy based on normalized identifiers.
+
+Sharding only by account ID does not guarantee global username
+uniqueness.
+```
+
+\</div>
+
+\<div class="message user">
+&#x20;   \<div class="role">User - Failure Handling\</div>
+&#x20;   How should the system recover from failures during signup?
+\</div>
+
+\<div class="message ai">
+&#x20;   \<div class="role">AI - Failure Recovery Explanation\</div>
+&#x20;   The system should track reservation states such as PENDING,
+&#x20;   COMMITTED, and RELEASED.
+
+```
+Recovery workers can inspect incomplete operations and either
+complete or safely release expired reservations.
+
+Retries should use the same idempotency key to prevent duplicate
+account creation.
+```
+
+\</div>
+
+\<h2>Key Design Decisions\</h2>
+
+\<ul>     \<li>Use Spring Boot for the REST API layer.\</li>     \<li>Use PostgreSQL for persistent account storage.\</li>     \<li>Use Redis for availability caching.\</li>     \<li>Use Bloom Filters to reduce unnecessary lookups.\</li>     \<li>Use a distributed identity registry for global uniqueness.\</li>     \<li>Use atomic reservations for concurrent signup requests.\</li>     \<li>Use database sharding for horizontal scalability.\</li>     \<li>Use idempotency and recovery workers for reliability.\</li> \</ul>
+
+\<h2>Important Technical Learnings\</h2>
+
+\<ul>     \<li>Availability checking and identifier reservation are different operations.\</li>     \<li>Cache results cannot guarantee uniqueness.\</li>     \<li>Bloom Filters can produce false positives.\</li>     \<li>Account sharding alone does not guarantee global uniqueness.\</li>     \<li>Distributed reservations require recovery and compensation.\</li>     \<li>Capacity estimates must include indexes, replicas, and overhead.\</li> \</ul>
+
+\<footer>     \<p>Note: This document is a summarized record of design topics,     not a verbatim export of the complete AI conversation.\</p> \</footer>
+
+\</body>
+\</html>
